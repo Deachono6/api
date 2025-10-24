@@ -19,7 +19,9 @@ const UserSchema = new Schema(
     identity: { type: String, required: true, unique: true },
     name: String,
     lastname: String,
+    departmentName: String,
     institute: String,
+
     passwordHash: String,
   },
   { timestamps: true }
@@ -29,7 +31,10 @@ const SessionSchema = new Schema(
   {
     room: { type: String, required: true },
     title: { type: String, required: true },
-    
+
+    latitude: { type: Number, required: true },
+    longitude: { type: Number, required: true },
+
     startTime: { type: Date, required: true }, // เก็บ full date+time
     endTime: { type: Date, required: true }, // เก็บ full date+time
   },
@@ -58,7 +63,7 @@ mongoose
 // --- Auth endpoints ---
 app.post("/api/users/register", async (req, res) => {
   try {
-    const { identity, name, lastname, institute, password, confirmPassword } =
+    const { identity, name, lastname,departmentName, institute, password, confirmPassword } =
       req.body;
     if (
       !identity ||
@@ -66,6 +71,7 @@ app.post("/api/users/register", async (req, res) => {
       !lastname ||
       !institute ||
       !password ||
+      !departmentName ||
       !confirmPassword
     ) {
       return res.status(400).json({ error: "Missing required fields" });
@@ -82,6 +88,7 @@ app.post("/api/users/register", async (req, res) => {
       identity,
       name,
       lastname,
+      departmentName,
       institute,
       passwordHash,
     });
@@ -129,8 +136,8 @@ app.post("/api/users/login", async (req, res) => {
 // Create a session
 app.post("/api/sessions", async (req, res) => {
   try {
-    const { room, title, startTime, endTime } = req.body;
-    if (!room || !title || !startTime || !endTime) {
+    const { room, title, startTime, endTime,longitude,latitude } = req.body;
+    if (!room || !title || !startTime || !endTime || !longitude || !latitude) {
       return res.status(400).json({ error: "Missing required fields" });
     }
 
@@ -139,6 +146,8 @@ app.post("/api/sessions", async (req, res) => {
       title,
       startTime: new Date(startTime),
       endTime: new Date(endTime),
+      longitude,
+      latitude,
     });
 
     res.json({ message: "Session created", session });
@@ -149,18 +158,17 @@ app.post("/api/sessions", async (req, res) => {
 });
 
 // List sessions by date and/or room
-app.get('/api/sessions', async (req, res) => {
+app.get("/api/sessions", async (req, res) => {
   try {
     const { room } = req.query;
     const filter = {};
     if (room) filter.room = room;
-   
 
     const sessions = await Session.find(filter).sort({ startTime: 1 });
     res.json({ sessions });
   } catch (err) {
     console.error(err);
-    res.status(500).json({ error: 'Server error' });
+    res.status(500).json({ error: "Server error" });
   }
 });
 app.delete("/api/sessions/:id", async (req, res) => {
