@@ -16,13 +16,12 @@ const { Schema, model } = mongoose;
 
 const UserSchema = new Schema(
   {
-    identity: { type: String, required: true, unique: true },
+    phoneNumber: { type: String, required: true, unique: true },
     name: String,
     lastname: String,
     departmentName: String,
     institute: String,
-
-    passwordHash: String,
+    role: { type: String, enum: ["user", "admin"], default: "user" },
   },
   { timestamps: true }
 );
@@ -60,44 +59,39 @@ mongoose
   .then(() => console.log("Connected to MongoDB", MONGODB_URI))
   .catch((err) => console.error("MongoDB connection error:", err));
 
+// Middleware to mock user authentication (for demo purposes)
+function simpleAuth(req, res, next) {
+  const role = req.headers["x-role"] || "user";
+  req.user = { role };
+  next();
+}
 // --- Auth endpoints ---
 app.post("/api/users/register", async (req, res) => {
   try {
-    const { identity, name, lastname,departmentName, institute, password, confirmPassword } =
-      req.body;
-    if (
-      !identity ||
-      !name ||
-      !lastname ||
-      !institute ||
-      !password ||
-      !departmentName ||
-      !confirmPassword
-    ) {
+    const { phoneNumber, name, lastname, departmentName, institute } = req.body;
+    if (!phoneNumber || !name || !lastname || !institute || !departmentName) {
       return res.status(400).json({ error: "Missing required fields" });
     }
-    if (password !== confirmPassword) {
-      return res.status(400).json({ error: "Passwords do not match" });
-    }
 
-    const existing = await User.findOne({ identity });
+    const existing = await User.findOne({ phoneNumber });
     if (existing) return res.status(409).json({ error: "User already exists" });
 
-    const passwordHash = await bcrypt.hash(password, 10);
     const user = await User.create({
-      identity,
+      phoneNumber,
       name,
       lastname,
       departmentName,
       institute,
-      passwordHash,
+      role: "user",
     });
     const safe = {
       id: user._id,
-      identity: user.identity,
+      phoneNumber: user.phoneNumber,
       name: user.name,
       lastname: user.lastname,
       institute: user.institute,
+      departmentName: user.departmentName,
+      role: user.role,
     };
     res.json({ message: "Registered", user: safe });
   } catch (err) {
@@ -108,22 +102,21 @@ app.post("/api/users/register", async (req, res) => {
 
 app.post("/api/users/login", async (req, res) => {
   try {
-    const { identity, password } = req.body;
-    if (!identity || !password)
-      return res.status(400).json({ error: "Missing identity or password" });
+    const { phoneNumber } = req.body;
+    if (!phoneNumber)
+      return res.status(400).json({ error: "Missing phoneNumber" });
 
-    const user = await User.findOne({ identity });
+    const user = await User.findOne({ phoneNumber });
     if (!user) return res.status(401).json({ error: "Invalid credentials" });
-
-    const match = await bcrypt.compare(password, user.passwordHash || "");
-    if (!match) return res.status(401).json({ error: "Invalid credentials" });
 
     const safe = {
       id: user._id,
-      identity: user.identity,
+      phoneNumber: user.phoneNumber,
       name: user.name,
       lastname: user.lastname,
       institute: user.institute,
+      departmentName: user.departmentName,
+      role: user.role,
     };
     res.json({ message: "OK", user: safe });
   } catch (err) {
@@ -131,12 +124,33 @@ app.post("/api/users/login", async (req, res) => {
     res.status(500).json({ error: "Server error" });
   }
 });
+app.get("/api/users/by-phone/:phone", async (req, res) => {
+  const user = await User.findOne({ phoneNumber: req.params.phone });
+  if (!user) return res.status(404).json({ error: "User not found" });
 
+  res.json({
+    user: {
+      id: user._id,
+      phoneNumber: user.phoneNumber,
+      name: user.name,
+      lastname: user.lastname,
+      institute: user.institute,
+      departmentName: user.departmentName,
+      role: user.role,
+    },
+  });
+});
+app.get("/api/users/:id/checkins", async (req, res) => {
+  const history = await Checkin.find({ user: req.params.id })
+    .populate("session", "title room")
+    .sort({ timestamp: -1 });
+  res.json({ history });
+});
 // --- Sessions and check-ins ---
 // Create a session
 app.post("/api/sessions", async (req, res) => {
   try {
-    const { room, title, startTime, endTime,longitude,latitude } = req.body;
+    const { room, title, startTime, endTime, longitude, latitude } = req.body;
     if (!room || !title || !startTime || !endTime || !longitude || !latitude) {
       return res.status(400).json({ error: "Missing required fields" });
     }
@@ -158,19 +172,35 @@ app.post("/api/sessions", async (req, res) => {
 });
 
 // List sessions by date and/or room
-app.get("/api/sessions", async (req, res) => {
+app.get("/api/sessions", simpleAuth, async (req, res) => {
   try {
     const { room } = req.query;
     const filter = {};
-    if (room) filter.room = room;
+
+    /* =========================
+       กรองตามห้อง
+    ========================= */
+    if (room) {
+      filter.room = room;
+    }
+
+    /* =========================
+       ถ้า role เป็น user
+       → เห็นเฉพาะกิจกรรมที่ยังไม่เริ่ม
+    ========================= */
+    if (req.user?.role === "user") {
+      filter.endTime = { $gte: new Date() };
+    }
 
     const sessions = await Session.find(filter).sort({ startTime: 1 });
+
     res.json({ sessions });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Server error" });
   }
 });
+
 app.delete("/api/sessions/:id", async (req, res) => {
   try {
     const { id } = req.params;
@@ -193,39 +223,90 @@ app.delete("/api/sessions/:id", async (req, res) => {
 app.post("/api/sessions/:id/checkin", async (req, res) => {
   try {
     const { id } = req.params;
-    const { identity, name, lastname, institute, note } = req.body;
-    if (!identity) return res.status(400).json({ error: "Missing identity" });
+    const { phoneNumber, name, lastname, institute, note } = req.body;
+
+    if (!phoneNumber) {
+      return res.status(400).json({ error: "Missing phoneNumber" });
+    }
 
     const session = await Session.findById(id);
-    if (!session) return res.status(404).json({ error: "Session not found" });
+    if (!session) {
+      return res.status(404).json({ error: "Session not found" });
+    }
 
-    let user = await User.findOne({ identity });
+    /* =========================
+       ⏰ ตรวจสอบวัน & เวลา
+    ========================= */
+    const now = new Date();
+    const startTime = new Date(session.startTime);
+
+    // 1️⃣ ต้องเป็นวันเดียวกัน
+    const sameDay =
+      now.toISOString().slice(0, 10) ===
+      startTime.toISOString().slice(0, 10);
+
+    if (!sameDay) {
+      return res.status(400).json({
+        error: "ไม่สามารถเช็คอินได้ เนื่องจากไม่ใช่วันจัดอบรม",
+      });
+    }
+
+    // 2️⃣ เกิน startTime มาแล้วกี่นาที
+    const diffMinutes = (now - startTime) / (1000 * 60);
+
+    if (diffMinutes < 0) {
+      return res.status(400).json({
+        error: "ยังไม่ถึงเวลาเริ่มอบรม",
+      });
+    }
+
+    if (diffMinutes > 10) {
+      return res.status(400).json({
+        error: "เกินเวลาเช็คอิน (เกิน 10 นาที)",
+      });
+    }
+
+    /* =========================
+       👤 หา / สร้าง user
+    ========================= */
+    let user = await User.findOne({ phoneNumber });
     if (!user) {
-      // create a lightweight user record (no password)
       user = await User.create({
-        identity,
+        phoneNumber,
         name: name || "",
         lastname: lastname || "",
         institute: institute || "",
       });
     }
 
-    // Prevent duplicate checkin for same session & user
+    /* =========================
+       🚫 กันเช็คอินซ้ำ
+    ========================= */
     const exists = await Checkin.findOne({
       session: session._id,
       user: user._id,
     });
-    if (exists) return res.status(409).json({ error: "Already checked in" });
 
+    if (exists) {
+      return res
+        .status(409)
+        .json({ error: "คุณได้ลงชื่อการอบรมนี้ไปแล้ว" });
+    }
+
+    /* =========================
+       ✅ บันทึกเช็คอิน
+    ========================= */
     const checkin = await Checkin.create({
       session: session._id,
       user: user._id,
       note,
     });
+
     const populated = await Checkin.findById(checkin._id).populate(
       "user",
-      "identity name lastname institute"
+      "phoneNumber name lastname institute departmentName"
     );
+
     res.json({ message: "Checked in", checkin: populated });
   } catch (err) {
     console.error(err);
@@ -238,9 +319,41 @@ app.get("/api/sessions/:id/attendees", async (req, res) => {
   try {
     const { id } = req.params;
     const checkins = await Checkin.find({ session: id })
-      .populate("user", "identity name lastname institute")
+      .populate("user", "phoneNumber name lastname institute departmentName")
       .sort({ timestamp: 1 });
     res.json({ attendees: checkins });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Server error" });
+  }
+});
+
+app.get("/api/reports/attendance", async (req, res) => {
+  try {
+    const sessions = await Session.find().sort({ room: 1, startTime: 1 });
+
+    const report = [];
+
+    for (const session of sessions) {
+      const checkins = await Checkin.find({ session: session._id })
+        .populate("user", "phoneNumber name lastname institute departmentName")
+        .sort({ timestamp: 1 });
+
+      report.push({
+        room: session.room,
+        title: session.title,
+        startTime: session.startTime,
+        attendees: checkins.map((c, index) => ({
+          no: index + 1,
+          name: `${c.user.name} ${c.user.lastname}`,
+          phoneNumber: c.user.phoneNumber,
+          institute: c.user.institute,
+          checkinTime: c.timestamp,
+        })),
+      });
+    }
+
+    res.json({ report });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Server error" });
