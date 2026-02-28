@@ -23,7 +23,7 @@ const UserSchema = new Schema(
     institute: String,
     role: { type: String, enum: ["user", "admin"], default: "user" },
   },
-  { timestamps: true }
+  { timestamps: true },
 );
 
 const SessionSchema = new Schema(
@@ -37,7 +37,7 @@ const SessionSchema = new Schema(
     startTime: { type: Date, required: true }, // เก็บ full date+time
     endTime: { type: Date, required: true }, // เก็บ full date+time
   },
-  { timestamps: true }
+  { timestamps: true },
 );
 const CheckinSchema = new Schema(
   {
@@ -46,12 +46,18 @@ const CheckinSchema = new Schema(
     timestamp: { type: Date, default: () => new Date() },
     note: String,
   },
-  { timestamps: true }
+  { timestamps: true },
 );
+const RoomlistSchema = new Schema({
+  room: { type: String, required: true },
+  latitude: { type: Number, required: true },
+  longitude: { type: Number, required: true },
+});
 
 const User = model("User", UserSchema);
 const Session = model("Session", SessionSchema);
 const Checkin = model("Checkin", CheckinSchema);
+const Roomlist = model("Roomlist", RoomlistSchema);
 
 // --- Connect ---
 mongoose
@@ -99,7 +105,35 @@ app.post("/api/users/register", async (req, res) => {
     res.status(500).json({ error: "Server error" });
   }
 });
+// Roomlist
+app.post("/api/roomlist", async (req, res) => {
+  try {
+    const { room, latitude, longitude } = req.body;
+    if (!room || !latitude || !longitude) {
+      return res.status(400).json({ error: "Missing required fields" });
+    }
 
+    const roomlist = await Roomlist.create({
+      room,
+      latitude,
+      longitude,
+    });
+
+    res.json({ message: "Room added", roomlist });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Server error" });
+  }
+});
+app.get("/api/roomlist", async (req, res) => {
+  try {
+    const rooms = await Roomlist.find();
+    res.json({ rooms });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Server error" });
+  }
+});
 app.post("/api/users/login", async (req, res) => {
   try {
     const { phoneNumber } = req.body;
@@ -242,8 +276,7 @@ app.post("/api/sessions/:id/checkin", async (req, res) => {
 
     // 1️⃣ ต้องเป็นวันเดียวกัน
     const sameDay =
-      now.toISOString().slice(0, 10) ===
-      startTime.toISOString().slice(0, 10);
+      now.toISOString().slice(0, 10) === startTime.toISOString().slice(0, 10);
 
     if (!sameDay) {
       return res.status(400).json({
@@ -288,9 +321,7 @@ app.post("/api/sessions/:id/checkin", async (req, res) => {
     });
 
     if (exists) {
-      return res
-        .status(409)
-        .json({ error: "คุณได้ลงชื่อการอบรมนี้ไปแล้ว" });
+      return res.status(409).json({ error: "คุณได้ลงชื่อการอบรมนี้ไปแล้ว" });
     }
 
     /* =========================
@@ -304,7 +335,7 @@ app.post("/api/sessions/:id/checkin", async (req, res) => {
 
     const populated = await Checkin.findById(checkin._id).populate(
       "user",
-      "phoneNumber name lastname institute departmentName"
+      "phoneNumber name lastname institute departmentName",
     );
 
     res.json({ message: "Checked in", checkin: populated });
@@ -361,5 +392,5 @@ app.get("/api/reports/attendance", async (req, res) => {
 });
 
 app.listen(PORT, () =>
-  console.log(`Server running on http://localhost:${PORT}`)
+  console.log(`Server running on http://localhost:${PORT}`),
 );
